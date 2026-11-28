@@ -1,0 +1,33 @@
+{
+  "name": "qqbot",
+  "version": "1.0.0",
+  "description": "QQ bot: NapCat + TypeScript + yt-dlp",
+  "type": "module",
+  "bin": {
+    "qqbot": "dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "tsx src/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "mock": "tsx src/mocknapcat.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "commander": "^12.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

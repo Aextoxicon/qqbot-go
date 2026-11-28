@@ -1,0 +1,9 @@
+node_modules/
+dist/
+downloads/
+.DS_Store
+*.log
+TODO.md
+qqbot
+mocknapcat-bin
+legacy/
