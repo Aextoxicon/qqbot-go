@@ -36,7 +36,8 @@ node dist/main.js --token your-secret --cookies ./cookies.txt
 | `-p, --prefix` | `/` | 命令前缀，可多个用逗号分隔 |
 | `--hosts` | 见功能 | 自动识别域名白名单；`*` 不限 |
 | `--ai-key` | 空 | AI API key（留空关闭AI；也可用环境变量 `AI_API_KEY`） |
-| `--ai-base` | `https://token.sensenova.cn/v1` | AI OpenAI兼容接口base URL |
+| `--ai-protocol` | `chat` | AI接口协议：`chat`（OpenAI Chat Completions）、`responses`（OpenAI Responses）、`anthropic`（Anthropic Messages） |
+| `--ai-base` | `https://token.sensenova.cn/v1` | AI接口base URL，如 `https://api.openai.com/v1`、`https://api.anthropic.com/v1` |
 | `--ai-model` | `sensenova-6.8-flash-lite` | AI模型ID |
 | `--ai-cooldown` | `5m` | 同一会话AI回复冷却时间 |
 | `--ai-judge` | 开 | 回复前内部判断；`--no-ai-judge` 关闭 |
