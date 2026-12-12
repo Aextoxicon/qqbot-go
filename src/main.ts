@@ -242,6 +242,7 @@ async function showMemory(b: Bot, ev: Event) {
   } catch (e) {
     b.say(ev, `读取历史失败: ${(e as Error).message}`);
   }
+  }
 }
 
 function dispatchDownload(b: Bot, ev: Event, target: string, explicit: boolean) {

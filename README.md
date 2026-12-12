@@ -43,8 +43,12 @@ node dist/main.js --token your-secret --cookies ./cookies.txt
 | `-p, --prefix` | `/` | 命令前缀，可多个用逗号分隔 |
 | `--hosts` | 见功能 | 自动识别域名白名单；`*` 不限 |
 | `--ai` | 关 | AI 功能总开关；开启后才入队、响应 /ai /task /enable |
-| `--ai-cooldown` | `1m` | 同一会话入队冷却（群聊默认1分钟，私聊固定10秒） |
-| `--ai-judge` | 开 | 入队前启发式粗筛；`--no-ai-judge` 关闭 |
+| `--ai-key` | 空 | AI API key（留空关闭AI；也可用环境变量 `AI_API_KEY`） |
+| `--ai-protocol` | `chat` | AI接口协议：`chat`（OpenAI Chat Completions）、`responses`（OpenAI Responses）、`anthropic`（Anthropic Messages） |
+| `--ai-base` | `https://token.sensenova.cn/v1` | AI接口base URL，如 `https://api.openai.com/v1`、`https://api.anthropic.com/v1` |
+| `--ai-model` | `sensenova-6.8-flash-lite` | AI模型ID |
+| `--ai-cooldown` | `5m` | 同一会话AI回复冷却时间 |
+| `--ai-judge` | 开 | 回复前内部判断；`--no-ai-judge` 关闭 |
 | `--no-filesrv` | false | 关闭本地文件服务器（Linux/Docker共享文件时用） |
 | `--no-tools` | 开 | 保留项：MCP运维工具总开关的配置文件仍读取（见专章） |
 | `--no-tools-sandbox` | 开 | 关闭内核沙箱加固，降级为应用层白名单 |
