@@ -181,6 +181,7 @@ async function aiWorker() {
           ? `${job.b.cfg.aiSystem}\n如果用户消息不需要回复（如纯闲聊、无意义内容），只回复 NO_REPLY；否则正常回答。`
           : job.b.cfg.aiSystem;
         const answer = await chat({
+          protocol: job.b.cfg.aiProtocol,
           base: job.b.cfg.aiBase,
           key: job.b.cfg.aiKey,
           model: job.b.cfg.aiModel,

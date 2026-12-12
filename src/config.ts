@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AI_PROTOCOLS, type AIProtocol } from './ai.js';
 
 export interface Config {
   addr: string;
@@ -28,6 +29,7 @@ export interface Config {
   mentionTo: string;
   mentionText: string;
 
+  aiProtocol: AIProtocol;
   aiBase: string;
   aiKey: string;
   aiModel: string;
@@ -71,7 +73,8 @@ export function parseConfig(argv: string[]): Config {
   .option('--mention-to <qq>', '群聊里有人 @ 机器人时，在本群 @ 该 QQ（留空关闭此功能）', '3846962714')
   .option('--mention-text <text>', '被 @ 时 @ 目标后面附加的文字（默认无）', '')
   .option('--ai-key <key>', 'AI API key（留空关闭 AI 智能回复；也可用环境变量 AI_API_KEY）', '')
-  .option('--ai-base <url>', 'AI OpenAI 兼容接口 base URL', 'https://token.sensenova.cn/v1')
+  .option('--ai-protocol <name>', 'AI 接口协议：chat（OpenAI Chat Completions）、responses（OpenAI Responses）、anthropic（Anthropic Messages）', parseAIProtocol, 'chat')
+  .option('--ai-base <url>', 'AI 接口 base URL（如 https://api.openai.com/v1、https://api.anthropic.com/v1）', 'https://token.sensenova.cn/v1')
   .option('--ai-model <model>', 'AI 模型 ID', 'sensenova-6.8-flash-lite')
   .option('--ai-system <text>', 'AI 系统提示词', DEFAULT_AI_SYSTEM)
   .option('--ai-timeout <duration>', 'AI 单次调用超时', (v: string) => parseDuration(v), 30 * 1000)
@@ -103,6 +106,7 @@ export function parseConfig(argv: string[]): Config {
     mentionTo: string;
     mentionText: string;
     aiKey: string;
+    aiProtocol: AIProtocol;
     aiBase: string;
     aiModel: string;
     aiSystem: string;
@@ -161,6 +165,7 @@ export function parseConfig(argv: string[]): Config {
     replyText: o.replyText,
     mentionTo: o.mentionTo.trim(),
     mentionText: o.mentionText,
+    aiProtocol: o.aiProtocol,
     aiBase: o.aiBase,
     aiKey: o.aiKey || process.env.AI_API_KEY || '',
     aiModel: o.aiModel,
@@ -176,6 +181,11 @@ function splitCsv(s: string): string[] {
     .split(',')
     .map((x) => x.trim())
     .filter((x) => x !== '');
+}
+
+function parseAIProtocol(v: string): AIProtocol {
+  if (!AI_PROTOCOLS.includes(v as AIProtocol)) logFatal(`不支持的 AI 协议: "${v}"（可选: ${AI_PROTOCOLS.join(' / ')}）`);
+  return v as AIProtocol;
 }
 
 export function parseDuration(s: string): number {
