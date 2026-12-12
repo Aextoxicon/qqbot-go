@@ -21,6 +21,7 @@
     "LICENSE"
   ],
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "commander": "^12.1.0",
     "ws": "^8.18.0"
   },

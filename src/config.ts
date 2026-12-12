@@ -35,15 +35,21 @@ export interface Config {
   aiTimeoutMs: number;
   aiCooldownMs: number;
   aiJudge: boolean;
+  aiEnabled: boolean;
+  toolsEnabled: boolean;
+  toolsSandbox: boolean;
+  toolsProfile: string;
+  toolsTimeoutMs: number;
+  toolConfirmMs: number;
 }
 
 const DEFAULT_HOSTS =
-  'bilibili.com,b23.tv,youtube.com,youtu.be,douyin.com,tiktok.com,xiaohongshu.com,weibo.com,163.com';
+  'bilibili.com,b23.tv,bili2233.cn,youtube.com,youtu.be,douyin.com,tiktok.com,xiaohongshu.com,weibo.com,163.com';
 
 const DEFAULT_SEG_MODES = new Set(['file', 'video']);
 
 const DEFAULT_AI_SYSTEM =
-  '你是QQ群里的智能助手，用简洁友好的中文回答用户问题。回答尽量简短，不要使用Markdown格式。';
+  '你是QQ群里的智能助手，用简洁明了的中文回答问题，追求最高信息量：只给结论和关键点，不寒暄、不铺垫、不复述问题。严禁使用Markdown格式（不要用#、**、```、-列表等标记），一律纯文本分点。你可以看到之前的对话历史，请记住并利用上下文回答，不要说自己没有记忆。';
 
 export function parseConfig(argv: string[]): Config {
   const program = new Command();
@@ -68,15 +74,31 @@ export function parseConfig(argv: string[]): Config {
     .option('--filehost <host>', 'NapCat 访问文件服务器用的 host:port', '')
     .option('--dump-raw', '遇到含非 text 段的入站消息时把完整事件打印到 stdout（默认开启，用 --no-dump-raw 关闭）', true)
   .option('--reply-text <text>', '发送视频成功后引用原消息回复的文字；传空字符串则不回复', '...')
-  .option('--mention-to <qq>', '群聊里有人 @ 机器人时，在本群 @ 该 QQ（留空关闭此功能）', '3846962714')
+  .option('--mention-to <qq>', '群聊里有人 @ 机器人时，在本群 @ 该 QQ（留空关闭此功能；也可用环境变量 QQBOT_MENTION_TO）', process.env.QQBOT_MENTION_TO || '')
   .option('--mention-text <text>', '被 @ 时 @ 目标后面附加的文字（默认无）', '')
   .option('--ai-key <key>', 'AI API key（留空关闭 AI 智能回复；也可用环境变量 AI_API_KEY）', '')
-  .option('--ai-base <url>', 'AI OpenAI 兼容接口 base URL', 'https://token.sensenova.cn/v1')
-  .option('--ai-model <model>', 'AI 模型 ID', 'sensenova-6.8-flash-lite')
+  .option('--ai', '启用 AI 相关功能（消息入队、/ai、/task、群开关）；默认关闭', false)
+  .option('--ai-base <url>', 'AI OpenAI 兼容接口 base URL（也可用环境变量 API_URL）')
+  .option('--ai-model <model>', 'AI 模型 ID（也可用环境变量 AI_MODEL_ID）')
   .option('--ai-system <text>', 'AI 系统提示词', DEFAULT_AI_SYSTEM)
   .option('--ai-timeout <duration>', 'AI 单次调用超时', (v: string) => parseDuration(v), 30 * 1000)
-  .option('--ai-cooldown <duration>', '同一会话 AI 回复冷却时间', (v: string) => parseDuration(v), 5 * 60 * 1000)
-  .option('--no-ai-judge', '关闭 AI 回复前的内部判断（启发式粗筛 + AI 判断）', true);
+  .option('--ai-cooldown <duration>', '同一会话 AI 回复冷却时间', (v: string) => parseDuration(v), 60 * 1000)
+  .option('--no-ai-judge', '关闭 AI 回复前的内部判断（启发式粗筛 + AI 判断）', true)
+  .option('--no-tools', '关闭 AI 任务执行工具（默认开启，仅私聊主人可用）', true)
+  .option('--no-tools-sandbox', '关闭内核沙箱加固，仅保留应用层白名单（默认开启）', true)
+  .option('--tools-profile <path>', 'sandbox 策略模板路径')
+  .option(
+    '--tools-timeout <duration>',
+    '单个工具执行超时',
+    (v: string) => parseDuration(v),
+    10 * 1000,
+  )
+  .option(
+    '--tool-confirm <duration>',
+    '工具执行确认码有效期',
+    (v: string) => parseDuration(v),
+    60 * 1000,
+  );
 
   program.parse(argv, { from: 'user' });
   const o = program.opts<{
@@ -109,6 +131,12 @@ export function parseConfig(argv: string[]): Config {
     aiTimeout: number;
     aiCooldown: number;
     aiJudge: boolean;
+    ai: boolean;
+    tools: boolean;
+    toolsSandbox: boolean;
+    toolsProfile: string | undefined;
+    toolsTimeout: number;
+    toolConfirm: number;
   }>();
 
   const prefixes = splitCsv(o.prefix);
@@ -161,13 +189,21 @@ export function parseConfig(argv: string[]): Config {
     replyText: o.replyText,
     mentionTo: o.mentionTo.trim(),
     mentionText: o.mentionText,
-    aiBase: o.aiBase,
+    aiBase: o.aiBase || process.env.API_URL || '',
     aiKey: o.aiKey || process.env.AI_API_KEY || '',
-    aiModel: o.aiModel,
+    aiModel: o.aiModel || process.env.AI_MODEL_ID || '',
     aiSystem: o.aiSystem,
     aiTimeoutMs: o.aiTimeout,
     aiCooldownMs: o.aiCooldown,
     aiJudge: !!o.aiJudge,
+    aiEnabled: !!o.ai,
+    toolsEnabled: !!o.tools,
+    toolsSandbox: !!o.toolsSandbox,
+    toolsProfile: o.toolsProfile
+      ? resolve(process.cwd(), o.toolsProfile)
+      : resolve(dirname(cwd()), 'sandbox-profile.sb'),
+    toolsTimeoutMs: o.toolsTimeout,
+    toolConfirmMs: o.toolConfirm,
   };
 }
 

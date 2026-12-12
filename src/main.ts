@@ -4,11 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { hostname, totalmem, freemem, loadavg } from 'node:os';
 import { mkdir, readdir, stat, unlink, utimes } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { Config, parseConfig, logFatal } from './config.js';
+import { Config, parseConfig, logFatal, cwd } from './config.js';
 import { Bot, Event, AmbiguousError } from './onebot.js';
 import { fileHandler } from './filesrv.js';
 import { Downloader, DownloadResult, fileSize, humanSize } from './download.js';
-import { chat } from './ai.js';
+import {
+  enqueue, listOutbox, doneOutbox, appendHistory, readHistory, ensureQueue,
+  clearBrandHistory, cleanupQueue, ChatTurn,
+} from './queue.js';
 
 const reURL = /https?:\/\/[^\s"'<>，。；、）)]+/g;
 const reURLOnce = /https?:\/\/[^\s"'<>，。；、）)]+/;
@@ -39,10 +42,13 @@ const ECHO_DELAY_MS = 5 * 1000;
 const ECHO_WINDOW_MS = 60 * 1000;
 const echoState = new Map<string, { count: number; lastAt: number; fired: boolean }>();
 
-// AI智能回复：同一会话冷却 + 全局串行，避免刷屏和打爆API。
+// 冷却与群开关：纯规则，不依赖AI，决定哪些消息写入inbox交给外部AI处理。
 const aiCooldown = new Map<string, number>();
-let aiBusy = false;
-const aiQueue: { b: Bot; ev: Event; text: string }[] = [];
+const AI_PRIVATE_COOLDOWN_MS = 10 * 1000;
+const aiEnabledGroups = new Set<string>();
+
+// 队列根目录（项目根/queue），所有聊天上下文落盘，bot进程不驻留历史。
+const QUEUE_ROOT = join(cwd(), '..');
 
 function onMessage(b: Bot, ev: Event) {
   if (b.cfg.dumpRaw && ev.message && ev.message.some((s) => s.type !== 'text')) {
@@ -50,16 +56,10 @@ function onMessage(b: Bot, ev: Event) {
     console.log(JSON.stringify(ev, null, 2));
   }
 
-  // 群聊里有人 @ 机器人 → 在该群 @ 配置的账号（默认3846962714，--mention-to留空关闭）。
+  // 群聊里有人 @ 机器人 → 在该群 @ 配置的账号（--mention-to 或 QQBOT_MENTION_TO，留空关闭）。
   // 放在最前，确保纯 @（无文本）也能触发；qq==='all'（@全体）不匹配数字self_id，天然排除。
   if (ev.message_type === 'group' && b.cfg.mentionTo && ev.self_id) {
-    const me = String(ev.self_id);
-    const atMe = (ev.message || []).some((s) => {
-      if (s.type !== 'at') return false;
-      const d = s.data as any;
-      const qq = d && d.qq != null ? String(d.qq) : '';
-      return qq === me;
-    });
+    const atMe = isAtMe(ev);
     const gid = String(ev.group_id);
     // 只有 @ 机器人的人不是mentionTo本人时，才替他去 @ mentionTo；
     // 否则mentionTo自己 @ 机器人会触发「自己 @ 自己」的无意义回环。
@@ -90,9 +90,42 @@ function onMessage(b: Bot, ev: Event) {
     b.say(ev, sysInfoText()); return;
   }
   if (isCmd && cmd === 'ai') {
-    if (!b.cfg.aiKey) { b.say(ev, 'AI 未启用（--ai-key 未配置）'); return; }
+    if (!b.cfg.aiEnabled) { b.say(ev, 'AI 功能已关闭（启动时加 --ai 开启）'); return; }
+    if (ev.message_type === 'group' && !aiEnabledGroups.has(String(ev.group_id))) {
+      b.say(ev, '本群 AI 未启用（主人发 /enable 启用）'); return;
+    }
     if (!rest.trim()) { b.say(ev, `用法：${b.cfg.prefixes[0]}ai <问题>`); return; }
-    dispatchAI(b, ev, rest.trim());
+    if (rest.trim() === 'summary' || rest.trim() === '记忆') {
+      void showMemory(b, ev);
+      return;
+    }
+    enqueueChat(b, ev, rest.trim(), 'chat');
+    return;
+  }
+  if (isCmd && (cmd === 'task' || cmd === '任务')) {
+    if (!b.cfg.aiEnabled) { b.say(ev, 'AI 功能已关闭（启动时加 --ai 开启）'); return; }
+    if (ev.message_type !== 'private') { b.say(ev, '仅私聊可用'); return; }
+    const owner = String(ev.user_id);
+    if (!b.cfg.mentionTo || owner !== b.cfg.mentionTo) return; // 非主人静默忽略
+    if (!rest.trim()) { b.say(ev, `用法：${b.cfg.prefixes[0]}task <任务（可调用工具）>`); return; }
+    enqueueChat(b, ev, rest.trim(), 'task');
+    b.say(ev, '任务已提交，AI 处理后将回复结果');
+    return;
+  }
+  if (isCmd && (cmd === 'enable' || cmd === '启用')) {
+    if (!b.cfg.aiEnabled) { b.say(ev, 'AI 功能已关闭（启动时加 --ai 开启）'); return; }
+    if (ev.message_type !== 'group') { b.say(ev, '仅群聊可用'); return; }
+    if (String(ev.user_id) !== b.cfg.mentionTo) return; // 非主人，静默忽略
+    aiEnabledGroups.add(String(ev.group_id));
+    console.log(`[ai] 群 ${ev.group_id} 已启用 AI（主人 ${ev.user_id}）`);
+    return;
+  }
+  if (isCmd && (cmd === 'disable' || cmd === '关闭')) {
+    if (!b.cfg.aiEnabled) { b.say(ev, 'AI 功能已关闭（启动时加 --ai 开启）'); return; }
+    if (ev.message_type !== 'group') { b.say(ev, '仅群聊可用'); return; }
+    if (String(ev.user_id) !== b.cfg.mentionTo) return;
+    aiEnabledGroups.delete(String(ev.group_id));
+    console.log(`[ai] 群 ${ev.group_id} 已关闭 AI（主人 ${ev.user_id}）`);
     return;
   }
 
@@ -108,10 +141,11 @@ function onMessage(b: Bot, ev: Event) {
     if (explicit) {
       b.say(ev, `用法：${b.cfg.prefixes[0]}dl <链接或 BV 号>\n例如：${b.cfg.prefixes[0]}dl https://b23.tv/xxxx`);
     }
-    // AI智能回复：非命令、无下载目标的普通文本消息。
-    // 开启 --ai-judge时先启发式粗筛，再交给AI判断是否值得回。
-    if (b.cfg.aiKey && !isCmd && (!b.cfg.aiJudge || shouldConsiderReply(b, ev, trimmed))) {
-      dispatchAI(b, ev, trimmed);
+    // AI已移交：非命令、无下载目标的普通文本写入inbox，由外部AI轮询处理。
+    // 开启 --ai-judge 时先启发式粗筛（纯规则，不调用AI）。
+    if (b.cfg.aiEnabled && !isCmd && (!b.cfg.aiJudge || shouldConsiderReply(b, ev, trimmed))) {
+      if (ev.message_type === 'group' && !aiEnabledGroups.has(String(ev.group_id))) return;
+      enqueueChat(b, ev, trimmed, 'chat');
     }
     return;
   }
@@ -143,62 +177,70 @@ function handleEcho(b: Bot, ev: Event, text: string) {
   echoState.set(key, st);
 }
 
+// 群聊消息是否 @ 了机器人自己。@全体(qq=all)不匹配数字self_id，天然排除。
+function isAtMe(ev: Event): boolean {
+  if (ev.message_type !== 'group' || !ev.self_id) return false;
+  const me = String(ev.self_id);
+  return (ev.message || []).some((s) => {
+    if (s.type !== 'at') return false;
+    const d = s.data as any;
+    return d && d.qq != null && String(d.qq) === me;
+  });
+}
+
 // 启发式粗筛：这条消息看起来值不值得回。被 @、带问号、含关键词 → 值得。
 function shouldConsiderReply(b: Bot, ev: Event, text: string): boolean {
-  if (ev.message_type === 'group' && ev.self_id) {
-    const me = String(ev.self_id);
-    const atMe = (ev.message || []).some((s) => {
-      if (s.type !== 'at') return false;
-      const d = s.data as any;
-      return d && d.qq != null && String(d.qq) === me;
-    });
-    if (atMe) return true;
-  }
+  if (isAtMe(ev)) return true;
   if (/[?？]/.test(text)) return true;
   const KW = ['帮我','你好','请问','谢谢','感谢','在吗','什么','怎么','为什么','多少','能不能','可不可以','推荐','解释','说明','介绍','是谁','哪里','如何','为啥','求','教','帮','建议','区别','对比','哪个','哪些','吗','呢'];
   return KW.some((k) => text.includes(k));
 }
 
-function dispatchAI(b: Bot, ev: Event, text: string) {
-  // 不回复自己发的消息（NapCat可能回传，防自循环）。
-  if (String(ev.user_id) === String(ev.self_id)) return;
+// 把一条消息写入inbox，交给外部AI处理。冷却、品牌争论等纯规则仍在这里把关。
+function enqueueChat(b: Bot, ev: Event, text: string, kind: 'chat' | 'task') {
+  if (String(ev.user_id) === String(ev.self_id)) return; // 防自循环
   const chatKey = ev.message_type === 'group' ? `g${ev.group_id}` : `p${ev.user_id}`;
+  // 品牌争论：不回复，清理落盘上下文。
+  void clearBrandHistory(QUEUE_ROOT, chatKey).then((changed) => {
+    if (changed) console.log(`[ai] 品牌争论，已清理上下文: ${text.slice(0, 30)}`);
+  }).catch(() => {});
+  const cooldownMs = ev.message_type === 'group' ? b.cfg.aiCooldownMs : AI_PRIVATE_COOLDOWN_MS;
   const now = Date.now();
   const last = aiCooldown.get(chatKey);
-  if (last && now - last < b.cfg.aiCooldownMs) return;
+  // 群聊被@时忽略冷却，保证点名必回；但仍刷新时间戳，避免连@刷屏。
+  if (!isAtMe(ev) && last && now - last < cooldownMs) return;
   aiCooldown.set(chatKey, now);
-  aiQueue.push({ b, ev, text });
-  if (!aiBusy) aiWorker();
+
+  void (async () => {
+    try {
+      await enqueue(QUEUE_ROOT, {
+        kind,
+        chatKey,
+        messageType: ev.message_type,
+        groupId: ev.message_type === 'group' ? String(ev.group_id) : undefined,
+        userId: String(ev.user_id),
+        messageId: String(ev.message_id),
+        atMe: isAtMe(ev),
+        text,
+        history: await readHistory(QUEUE_ROOT, chatKey),
+      });
+      console.log(`[inbox] ${kind} chat=${chatKey} text=${text.slice(0, 40)}`);
+    } catch (e) {
+      console.error(`[inbox] 写入失败: ${(e as Error).message}`);
+    }
+  })();
 }
 
-async function aiWorker() {
-  aiBusy = true;
+// /ai summary：从落盘历史里取最近若干轮展示（记忆即历史，不再单独摘要）。
+async function showMemory(b: Bot, ev: Event) {
+  const chatKey = ev.message_type === 'group' ? `g${ev.group_id}` : `p${ev.user_id}`;
   try {
-    while (aiQueue.length > 0) {
-      const job = aiQueue.shift()!;
-      try {
-        const system = job.b.cfg.aiJudge
-          ? `${job.b.cfg.aiSystem}\n如果用户消息不需要回复（如纯闲聊、无意义内容），只回复 NO_REPLY；否则正常回答。`
-          : job.b.cfg.aiSystem;
-        const answer = await chat({
-          base: job.b.cfg.aiBase,
-          key: job.b.cfg.aiKey,
-          model: job.b.cfg.aiModel,
-          system,
-          timeoutMs: job.b.cfg.aiTimeoutMs,
-        }, job.text);
-        // AI判断无需回复 → 保持安静。
-        if (job.b.cfg.aiJudge && answer.toUpperCase().startsWith('NO_REPLY')) {
-          console.log(`[ai] 判断无需回复，保持安静: ${job.text.slice(0, 30)}`);
-          continue;
-        }
-        if (answer) job.b.say(job.ev, answer);
-      } catch (e) {
-        console.error(`[ai] 调用失败: ${(e as Error).message}`);
-      }
-    }
-  } finally {
-    aiBusy = false;
+    const history = await readHistory(QUEUE_ROOT, chatKey);
+    if (history.length === 0) { b.say(ev, '暂无对话历史'); return; }
+    const lines = history.slice(-10).map((t: ChatTurn) => `${t.role === 'user' ? '问' : '答'}: ${t.content}`);
+    b.say(ev, `最近对话（${history.length}条）：\n${lines.join('\n')}`);
+  } catch (e) {
+    b.say(ev, `读取历史失败: ${(e as Error).message}`);
   }
 }
 
@@ -339,7 +381,8 @@ async function processJob(b: Bot, job: Job) {
       }
 
       // 视频成功送达后，引用原消息回一句（默认 "..."）；回复失败不影响后续。
-      if (sentOk && b.cfg.replyText) {
+      // mentionTo 本人发起的下载不回 "..."（他有别的用途）。
+      if (sentOk && b.cfg.replyText && String(ev.user_id) !== b.cfg.mentionTo) {
         try {
           await b.replyTo(ev, b.cfg.replyText);
         } catch (e) {
@@ -394,7 +437,7 @@ function findNeteaseId(text: string): string {
 
 const CARD_SEGS = new Set(['miniapp', 'json', 'markdown', 'xml', 'forward', 'node']);
 const B_SITE_URL_KEYS = new Set(['qqdocurl', 'action', 'shareurl', 'b23url', 'videourl']);
-const B_SITE_URL = /https?:\/\/(?:www\.|m\.|space\.|b23\.tv|m\.q\.qq\.com\/a\/s\/)?[^\s"'<>，。；、）)]*bilibili\.com[^\s"'<>，。；、）)]*|https?:\/\/b23\.tv\/[^\s"'<>，。；、）)]+/g;
+const B_SITE_URL = /https?:\/\/(?:www\.|m\.|space\.|b23\.tv|bili2233\.cn|m\.q\.qq\.com\/a\/s\/)?[^\s"'<>，。；、）)]*bilibili\.com[^\s"'<>，。；、）)]*|https?:\/\/(?:b23\.tv|bili2233\.cn)\/[^\s"'<>，。；、）)]+/g;
 
 function extractFromSegments(ev: Event): string {
   const strings: string[] = [];
@@ -513,6 +556,41 @@ function hostAllowed(rawURL: string, hosts: string[]): boolean {
   return false;
 }
 
+// outbox轮询：外部AI把回复写进outbox，这里按顺序发到QQ并回填历史。
+// reply=true时引用原消息；messageId为原消息id。
+let outboxBusy = false;
+async function flushOutbox(b: Bot) {
+  if (outboxBusy) return;
+  outboxBusy = true;
+  try {
+    const items = await listOutbox(QUEUE_ROOT);
+    for (const it of items) {
+      // 从outbox记录重建一个最小Event，仅用于发送（say/replyTo只读目标字段）。
+      const ev: Event = {
+        post_type: 'message',
+        message_type: it.messageType,
+        message_id: it.messageId ? Number(it.messageId) : 0,
+        group_id: it.messageType === 'group' ? Number(it.groupId) : 0,
+        user_id: Number(it.userId),
+        raw_message: it.text,
+        message: [],
+        self_id: 0,
+      };
+      try {
+        if (it.reply && it.messageId) await b.replyTo(ev, it.text);
+        else await b.reply(ev, it.text);
+        await appendHistory(QUEUE_ROOT, it.chatKey, { role: 'assistant', content: it.text });
+        await doneOutbox(QUEUE_ROOT, it.id);
+        console.log(`[outbox] 已发送 chat=${it.chatKey} text=${it.text.slice(0, 40)}`);
+      } catch (e) {
+        console.error(`[outbox] 发送失败 id=${it.id}: ${(e as Error).message}`);
+      }
+    }
+  } finally {
+    outboxBusy = false;
+  }
+}
+
 // 每5分钟扫一遍下载目录，删除「创建（mtime）超过5分钟」的文件。
 // 覆盖：发送完的产物、中断下载残留的 .part、未合并片段等。
 async function cleanupOldFiles(dir: string, keep: boolean): Promise<void> {
@@ -608,14 +686,25 @@ async function main() {
   await ensureBinary('ffmpeg');
 
   await mkdir(cfg.dir, { recursive: true });
+  await ensureQueue(QUEUE_ROOT);
 
   // 每5分钟扫一遍下载目录，删除创建超过5分钟的文件（替代原先「发送后立即删除」）。
   setInterval(() => {
     cleanupOldFiles(cfg.dir, cfg.keep).catch((e) => console.error('[cleanup] 异常:', (e as Error).message));
   }, FILE_KEEP_MS);
+  // 每5分钟清理过期队列文件（inbox/outbox超过10分钟、done超过1天）。
+  setInterval(() => {
+    cleanupQueue(QUEUE_ROOT).catch((e) => console.error('[queue] 清理异常:', (e as Error).message));
+  }, FILE_KEEP_MS);
 
   const bot = new Bot(cfg);
   bot.onMessage = onMessage;
+
+  // 每2秒轮询outbox，把外部AI的回复发到QQ。
+  setInterval(() => {
+    flushOutbox(bot).catch((e) => console.error('[outbox] 轮询异常:', (e as Error).message));
+  }, 2000);
+  console.log(`[queue] AI队列已就绪: ${QUEUE_ROOT}/queue（inbox/outbox/history）`);
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://x');

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 downloads/
+queue/
 .DS_Store
 *.log
 TODO.md

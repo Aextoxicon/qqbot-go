@@ -1,0 +1,48 @@
+;; qqbot工具沙箱策略：默认拒绝一切，按需逐项放行。
+;; SBPL规则后写覆盖先写，末尾的敏感目录拒绝始终生效。
+(version 1)
+(deny default)
+
+;; 仅允许工具白名单里的二进制执行，杜绝任意程序启动
+(allow process-exec
+  (literal "/bin/launchctl")
+  (literal "/usr/sbin/launchctl")
+  (literal "/bin/df")
+  (literal "/usr/bin/df")
+  (literal "/usr/bin/tail")
+  (literal "/bin/tail")
+  (literal "/bin/ls")
+  (literal "/usr/bin/ls")
+  (literal "/usr/bin/find")
+  (literal "/bin/find"))
+(allow process-fork)
+(allow sysctl-read)
+
+;; 动态链接器与系统库只读
+(allow file-read*
+  (subpath "/usr/lib")
+  (subpath "/System/Library")
+  (subpath "/usr/bin")
+  (subpath "/bin")
+  (subpath "/dev")
+  (subpath "/etc")
+  (subpath "/var")
+  (subpath "/private/var"))
+
+;; launchctl与launchd通信所需mach服务
+(allow mach-lookup (global-name "__LAUNCHD_NAME__"))
+
+;; 业务只读范围：项目、日志、LaunchAgents
+(allow file-read*
+  (subpath "__PROJECT_DIR__")
+  (subpath "__LOG_DIR__")
+  (subpath "__LAUNCH_AGENTS_DIR__"))
+
+;; 唯一可写范围：下载目录，供cleanup_downloads清理过期文件
+(allow file-write* (subpath "__DOWNLOAD_DIR__"))
+
+;; 敏感目录显式拒绝，任何工具都读不到
+(deny file-read* (subpath "__SSH_DIR__"))
+(deny file-read* (subpath "__KEYCHAIN_DIR__"))
+(deny file-write* (subpath "__SSH_DIR__"))
+(deny file-write* (subpath "__KEYCHAIN_DIR__"))
