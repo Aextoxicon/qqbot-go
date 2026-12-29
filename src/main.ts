@@ -75,6 +75,7 @@ function onMessage(b: Bot, ev: Event) {
 
   const text = plainText(ev);
   const trimmed = text.trim();
+  if (handleRepeat(b, ev, trimmed)) return;
   handleEcho(b, ev, trimmed);
   if (trimmed === '') {
     const segTarget = extractFromSegments(ev);
@@ -177,6 +178,31 @@ function handleEcho(b: Bot, ev: Event, text: string) {
   echoState.set(key, st);
 }
 
+// 复述规则：仅群聊，防自循环；命中后短路，避免与复读/AI/下载重复处理。
+// 规则一：以「大佬好」开头，且第4个字不是标点符号 → 复述整句。
+// 规则二：整条消息只由同一个字构成（含单字），且该字属于 {区、强、棒、乐} 或数字1、5、6 → 复述整句。
+const PUNCT_RE = /^[，。！？；：、""''（）【】《》—…·,.!?;:'"()\[\]{}<>|\\/`]+$/;
+const REPEAT_CHARS = new Set(['区', '强', '棒', '乐']);
+const REPEAT_DIGIT_RE = /^[156]$/;
+
+function handleRepeat(b: Bot, ev: Event, text: string): boolean {
+  if (ev.message_type !== 'group' || text === '') return false;
+  if (String(ev.user_id) === String(ev.self_id)) return false;
+  // 规则一：以「大佬好」开头，且第4个字（text[3]）不是标点；没有第4个字（正好"大佬好"）→ 复述。
+  if (text.startsWith('大佬好') && (text.length <= 3 || !PUNCT_RE.test(text[3]))) {
+    console.log(`[repeat] 群=${ev.group_id} 规则一 复述: ${text}`);
+    b.say(ev, text);
+    return true;
+  }
+  // 规则二：整条消息只由同一个字构成（含单字），且该字属于 {区、强、棒、乐} 或数字1、5、6。
+  if (new Set(text).size === 1 && (REPEAT_CHARS.has(text[0]) || REPEAT_DIGIT_RE.test(text[0]))) {
+    console.log(`[repeat] 群=${ev.group_id} 规则二 复述: ${text}`);
+    b.say(ev, text);
+    return true;
+  }
+  return false;
+}
+
 // 群聊消息是否 @ 了机器人自己。@全体(qq=all)不匹配数字self_id，天然排除。
 function isAtMe(ev: Event): boolean {
   if (ev.message_type !== 'group' || !ev.self_id) return false;
@@ -241,7 +267,6 @@ async function showMemory(b: Bot, ev: Event) {
     b.say(ev, `最近对话（${history.length}条）：\n${lines.join('\n')}`);
   } catch (e) {
     b.say(ev, `读取历史失败: ${(e as Error).message}`);
-  }
   }
 }
 
