@@ -80,7 +80,6 @@ export function parseConfig(argv: string[]): Config {
   .option('--mention-text <text>', '被 @ 时 @ 目标后面附加的文字（默认无）', '')
   .option('--ai-key <key>', 'AI API key（留空关闭 AI 智能回复；也可用环境变量 AI_API_KEY）', '')
   .option('--ai', '启用 AI 相关功能（消息入队、/ai、/task、群开关）；默认关闭', false)
-  .option('--ai-key <key>', 'AI API key（留空关闭 AI 智能回复；也可用环境变量 AI_API_KEY）', '')
   .option('--ai-protocol <name>', 'AI 接口协议：chat（OpenAI Chat Completions）、responses（OpenAI Responses）、anthropic（Anthropic Messages）', parseAIProtocol, 'chat')
   .option('--ai-base <url>', 'AI 接口 base URL（如 https://api.openai.com/v1、https://api.anthropic.com/v1）', 'https://token.sensenova.cn/v1')
   .option('--ai-model <model>', 'AI 模型 ID', 'sensenova-6.8-flash-lite')
